@@ -21,7 +21,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="0.7.0"
+readonly SCRIPT_VERSION="0.7.1"
 readonly INSTALL_PATH="/usr/local/sbin/server-setup"
 readonly LIB_DIR="/usr/local/lib/server-setup"
 readonly STATE_DIR="/etc/server-setup"
@@ -72,7 +72,7 @@ ALERT_TELEGRAM_CHAT="" ALERT_EMAIL_TO="" ALERT_EMAIL_FROM="" ALERT_SMTP="" ALERT
 IMG_VM="" IMG_VMALERT="" IMG_LOKI="" IMG_GRAFANA="" IMG_ALERTMANAGER="" IMG_KUMA="" IMG_CADDY=""
 # Dokploy node (dokploy-node role)
 DOKPLOY_NODE="" DOKPLOY_USER="" DOKPLOY_KEY="" DOKPLOY_PANEL_IP="" DOKPLOY_ADVERTISE_ADDR="" DOKPLOY_SWARM_PEERS=""
-TRAEFIK_VERSION="" NIXPACKS_VERSION="" RAILPACK_VERSION="" PACK_VERSION=""
+TRAEFIK_VERSION="" NIXPACKS_VERSION="" RAILPACK_VERSION="" PACK_VERSION="" ALLOY_VERSION=""
 # Fleet (member side: the manager allowed to run the fleet agent here)
 FLEET_MANAGER=""
 # Per source: SRC_<name> = auto|direct|mirror|none (what the admin wants),
@@ -92,7 +92,7 @@ CONF_KEYS="ADMIN_USER DEPLOY_USER SSH_PORTS SSH_ALLOW TRUSTED_IPS OPEN_PORTS AUT
   MONITOR_ALLOW MONITOR_INSECURE_TLS GRAFANA_PUBLIC ALERT_TELEGRAM_CHAT ALERT_EMAIL_TO ALERT_EMAIL_FROM ALERT_SMTP
   ALERT_SMTP_USER ALERT_WEBHOOK IMG_VM IMG_VMALERT IMG_LOKI IMG_GRAFANA IMG_ALERTMANAGER IMG_KUMA IMG_CADDY
   DOKPLOY_NODE DOKPLOY_USER DOKPLOY_KEY DOKPLOY_PANEL_IP DOKPLOY_ADVERTISE_ADDR DOKPLOY_SWARM_PEERS
-  TRAEFIK_VERSION NIXPACKS_VERSION RAILPACK_VERSION PACK_VERSION FLEET_MANAGER"
+  TRAEFIK_VERSION NIXPACKS_VERSION RAILPACK_VERSION PACK_VERSION FLEET_MANAGER ALLOY_VERSION"
 for _s in $SOURCES; do CONF_KEYS+=" SRC_$_s ROUTE_$_s"; done; unset _s
 
 # Answers of this run that are not saved
@@ -340,6 +340,9 @@ valid_host_list() {
   for h in $1; do [[ $h =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || { warn "'$h' is not a hostname or IP."; return 1; }; done
   return 0
 }
+valid_registry() { # a registry host, or host/<repo> for a Nexus that routes Docker by path
+  [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._-]+)*$ ]] || { warn "'$1' is not a registry like nexus.example.com or nexus.example.com/docker-hub."; return 1; }
+}
 valid_repo_name() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { warn "'$1' is not a repository name."; return 1; }; }
 valid_open_ports() { # "80 443 8080/udp" - ports opened to everyone
   local p
@@ -506,6 +509,9 @@ check_os() {
 
 os_install() { run "Installing $*" apt_get install "$@"; }
 os_installed() { [[ $(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) == "install ok installed" ]]; }
+os_available() { [[ -n $(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ && $2 != "(none)" {print $2}') ]]; }
+# Docker from Docker's own repo (docker-ce) or the OS's package (docker.io, e.g. where download.docker.com refuses the country)
+docker_installed() { os_installed docker-ce || os_installed docker.io; }
 
 # The OS's own package repositories, as deb822 (used to probe "direct" and as the mirror's layout)
 os_keyring() { case $OS_ID in ubuntu) printf '/usr/share/keyrings/ubuntu-archive-keyring.gpg' ;; debian) printf '/usr/share/keyrings/debian-archive-keyring.gpg' ;; esac; }
@@ -620,6 +626,17 @@ EOF
 have_mirror() { [[ -n ${MIRROR_URL:-} ]]; }   # no mirror by default: every source is used directly
 mirror_base() { have_mirror || return 0; local u=${MIRROR_URL%/}; [[ $u == *://* ]] || u="https://$u"; printf '%s' "$u"; }
 mirror_host() { local u; u=$(mirror_base); u=${u#*://}; printf '%s' "${u%%/*}"; }
+# The Docker registry on the mirror is a host (Nexus with its own Docker port or subdomain) or
+# host/<repo> (Nexus path-based routing: images are pulled as host/<repo>/library/alpine).
+docker_mirror_host() { printf '%s' "${MIRROR_DOCKER_REGISTRY%%/*}"; }
+docker_mirror_ref() { # docker_mirror_ref <Docker Hub image> - the same image on the mirror
+  local p=$1
+  if [[ $p == */* && ${p%%/*} == *[.:]* ]]; then printf '%s' "$p"; return 0; fi   # already names a registry
+  [[ $p == */* ]] || p="library/$p"
+  printf '%s/%s' "$MIRROR_DOCKER_REGISTRY" "$p"
+}
+# image_ref <Docker Hub image> - where to pull it from: as is, or the mirror's copy when Docker Hub goes through the mirror
+image_ref() { if [[ $(route_of dockerhub) == mirror && -n $MIRROR_DOCKER_REGISTRY ]]; then docker_mirror_ref "$1"; else printf '%s' "$1"; fi; }
 mirror_label() { if have_mirror; then mirror_base; else printf 'none (direct only)'; fi; }
 mirror_registry_default() { # the Docker registry defaults to the mirror's host
   if [[ -z $MIRROR_DOCKER_REGISTRY ]] && have_mirror; then MIRROR_DOCKER_REGISTRY=$(mirror_host); fi
@@ -660,7 +677,7 @@ mirror_url_of() { # where a source lives on the mirror (empty: not on the mirror
   local b; b=$(mirror_base)
   case $1 in
     apt) printf '%s' "$(os_mirror_uris | cut -d' ' -f1)" ;;
-    dockerhub) printf 'https://%s/v2/' "$MIRROR_DOCKER_REGISTRY" ;;
+    dockerhub) printf 'https://%s/v2/' "$(docker_mirror_host)" ;;
     ghcr) printf '' ;;   # needs its own registry host on the mirror - not configured yet
     dockerapt) printf '%s/repository/%s/' "$b" "$REPO_DOCKER_APT" ;;
     grafanaapt) printf '%s/repository/%s/' "$b" "$REPO_GRAFANA_APT" ;;
@@ -912,7 +929,7 @@ mirror_prompt() {
            REPO_GRAFANA_APT REPO_NODESOURCE_APT REPO_NPM REPO_PYPI REPO_GO REPO_GODL REPO_GITHUB; do
     prompt "$k" "  $k" "${!k}" valid_repo_name
   done
-  prompt MIRROR_DOCKER_REGISTRY "  Docker registry host on the mirror" "$MIRROR_DOCKER_REGISTRY" valid_host_list
+  prompt MIRROR_DOCKER_REGISTRY "  Docker registry on the mirror (host, or host/<repo> with path-based routing)" "$MIRROR_DOCKER_REGISTRY" valid_registry
   prompt NTP_SERVERS "Internal NTP servers (space-separated, empty = public pools only)" "${NTP_SERVERS:-}" valid_host_list
   info "Per source: auto = direct first, mirror if direct fails; direct; mirror; none."
   for s in $SOURCES; do
@@ -940,7 +957,7 @@ mirror_apply_all() {
   [[ -f /etc/apt/sources.list.d/server-setup-grafana.sources ]] && apt_repo grafanaapt grafana https://apt.grafana.com stable main https://apt.grafana.com/gpg.key
   apt_auth_sync
   render_client_mirrors
-  if os_installed docker-ce; then
+  if docker_installed; then
     render_daemon_json "$(docker_swarm_active && echo y || echo n)" >/etc/docker/daemon.json
     docker_restart; docker_login_mirror
   fi
@@ -1028,7 +1045,12 @@ step_users() {
   user_has_password "$ADMIN_USER" || die "$ADMIN_USER needs a password for sudo."
   if [[ -n $DEPLOY_USER ]]; then ensure_user "$DEPLOY_USER" deploy; apply_keys "$DEPLOY_USER" "$DEPLOY_KEYS"; fi
   # sudo asks again after 5 minutes, and every sudo use is logged
-  printf '# Managed by server-setup\nDefaults timestamp_timeout=5\nDefaults logfile=/var/log/sudo.log\nDefaults use_pty\n' >/etc/sudoers.d/50-server-setup
+  if sudo --version 2>/dev/null | grep -q '^sudo-rs'; then
+    # sudo-rs (the default sudo on Ubuntu 26.04) has no 'logfile' setting: it logs every use to the journal
+    printf '# Managed by server-setup (sudo-rs: every use is logged to the journal)\nDefaults timestamp_timeout=5\nDefaults use_pty\n' >/etc/sudoers.d/50-server-setup
+  else
+    printf '# Managed by server-setup\nDefaults timestamp_timeout=5\nDefaults logfile=/var/log/sudo.log\nDefaults use_pty\n' >/etc/sudoers.d/50-server-setup
+  fi
   chmod 440 /etc/sudoers.d/50-server-setup
   visudo -cq || { rm -f /etc/sudoers.d/50-server-setup; die "sudoers check failed - the sudo defaults were not applied."; }
   note "Users: admin $ADMIN_USER (sudo)${DEPLOY_USER:+; deploy $DEPLOY_USER (no sudo)}"
@@ -1066,7 +1088,7 @@ apply_firewall() { # apply_firewall <ssh port>...
   ufw logging low >>"$LOG_FILE" 2>&1 || true
   ufw --force enable >>"$LOG_FILE"
   # containers' published ports follow the same open ports (rules in Docker's DOCKER-USER chain)
-  if os_installed docker-ce; then apply_ufw_docker; fi
+  if docker_installed; then apply_ufw_docker; fi
   note "Firewall: incoming blocked except SSH ($*${SSH_ALLOW:+ from $SSH_ALLOW})${OPEN_PORTS:+ and $OPEN_PORTS for everyone}."
 }
 step_firewall() { apply_firewall $(uniq_words $(current_ssh_ports) $SSH_PORTS); }
@@ -1715,7 +1737,8 @@ render_client_mirrors() {
 # ----------------------------------------------------------------------------
 render_daemon_json() { # render_daemon_json [swarm:y|n]
   local mirrors=""
-  if [[ $(route_of dockerhub) == mirror ]]; then mirrors=$(printf '  "registry-mirrors": ["https://%s"],\n' "$MIRROR_DOCKER_REGISTRY"); fi
+  # registry-mirrors takes a host only: with path-based routing images are pulled by their mirror name instead
+  if [[ $(route_of dockerhub) == mirror && $MIRROR_DOCKER_REGISTRY != */* ]]; then mirrors=$(printf '  "registry-mirrors": ["https://%s"],\n' "$MIRROR_DOCKER_REGISTRY"); fi
   cat <<EOF
 {
 ${mirrors}  "cgroup-parent": "apps.slice",
@@ -1797,11 +1820,24 @@ docker_restart() {
 
 install_docker() { # install_docker [swarm:y|n]
   local p
-  if ! os_installed docker-ce; then
-    apt_repo dockerapt docker "https://download.docker.com/linux/$OS_ID" "$OS_CODENAME" stable "https://download.docker.com/linux/$OS_ID/gpg"
-    # Ubuntu's own docker.io would conflict
-    for p in docker.io docker-doc docker-compose podman-docker containerd runc; do os_installed "$p" && run "Removing $p" apt_get remove "$p"; done
-    os_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  if os_installed docker.io && ! os_installed docker-ce; then
+    # Keep the OS's Docker that is already here: replacing it would stop every container (and Swarm),
+    # and download.docker.com refuses some countries (403), which would leave no Docker at all.
+    note "Docker: the OS's docker.io package is installed - kept (not replaced by docker-ce)."
+    for p in docker-compose-v2 docker-buildx; do os_installed "$p" || ! os_available "$p" || os_install "$p"; done
+  elif ! os_installed docker-ce; then
+    if [[ ${SRC_dockerapt:-auto} != direct && ${SRC_dockerapt:-auto} != mirror ]] && ! source_direct_ok dockerapt && ! source_mirror_ok dockerapt; then
+      # Docker's repo can't be reached directly or on the mirror: use the OS's own package
+      os_available docker.io || die "Docker's apt repo is reachable neither directly nor on the mirror, and the OS has no docker.io package."
+      warn "Docker's apt repo can't be reached (directly or on the mirror) - installing the OS's docker.io package instead."
+      os_install docker.io
+      for p in docker-compose-v2 docker-buildx; do ! os_available "$p" || os_install "$p"; done
+    else
+      apt_repo dockerapt docker "https://download.docker.com/linux/$OS_ID" "$OS_CODENAME" stable "https://download.docker.com/linux/$OS_ID/gpg"
+      # Ubuntu's own docker.io would conflict
+      for p in docker.io docker-doc docker-compose podman-docker containerd runc; do os_installed "$p" && run "Removing $p" apt_get remove "$p"; done
+      os_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    fi
   fi
   need_source dockerhub
   install -d /etc/docker
@@ -1820,8 +1856,8 @@ docker_login_mirror() {
   [[ $(route_of dockerhub) == mirror ]] || return 0
   local pw; pw=$(secret_get mirror-password || true)
   if [[ -n $MIRROR_USER && -n $pw ]]; then
-    printf '%s' "$pw" | docker login --username "$MIRROR_USER" --password-stdin "$MIRROR_DOCKER_REGISTRY" >>"$LOG_FILE" 2>&1 \
-      || warn "docker login to $MIRROR_DOCKER_REGISTRY failed (see $LOG_FILE)."
+    printf '%s' "$pw" | docker login --username "$MIRROR_USER" --password-stdin "$(docker_mirror_host)" >>"$LOG_FILE" 2>&1 \
+      || warn "docker login to $(docker_mirror_host) failed (see $LOG_FILE)."
     note "Docker: Docker Hub goes through $MIRROR_DOCKER_REGISTRY. 'registry-mirrors' can't send a login: if the Nexus proxy needs one, pull as $MIRROR_DOCKER_REGISTRY/library/<image> (logged in), or allow anonymous pull on it."
   fi
 }
@@ -1882,7 +1918,7 @@ tools_list() {
 }
 tool_installed() {
   case $1 in
-    docker) os_installed docker-ce ;; node) command -v node >/dev/null ;; python) command -v uv >/dev/null || os_installed python3-venv ;;
+    docker) docker_installed ;; node) command -v node >/dev/null ;; python) command -v uv >/dev/null || os_installed python3-venv ;;
     go) [[ -x /usr/local/go/bin/go ]] ;; postgresql) os_installed postgresql ;; redis) os_installed redis-server ;;
     *:*) return 1 ;; *) os_installed "$1" ;;
   esac
@@ -2329,10 +2365,31 @@ sec=\$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep -c '^Inst .*-
 EOF
 }
 
+# install_alloy_release - Alloy's .deb from its GitHub release (direct or the GitHub mirror), checksum-verified
+install_alloy_release() {
+  local v=${ALLOY_VERSION:-1.23.0} tmp deb want
+  deb="alloy-$v-1.$OS_ARCH.deb"
+  tmp=$(mktemp -d)
+  fetch github "https://github.com/grafana/alloy/releases/download/v$v/$deb" "$tmp/$deb"
+  fetch github "https://github.com/grafana/alloy/releases/download/v$v/SHA256SUMS" "$tmp/sums"
+  want=$(awk -v f="$deb" '$2 == f {print $1}' "$tmp/sums")
+  [[ -n $want ]] || { rm -rf "$tmp"; die "Alloy $v has no $deb in its SHA256SUMS."; }
+  printf '%s  %s\n' "$want" "$tmp/$deb" | sha256sum -c --quiet - || { rm -rf "$tmp"; die "Checksum mismatch for $deb."; }
+  chmod 755 "$tmp"; chmod 644 "$tmp/$deb"   # apt's sandbox user must read it
+  run "Installing Alloy $v from its GitHub release" apt_get install "$tmp/$deb"
+  rm -rf "$tmp"
+  note "Alloy $v installed from its GitHub release (Grafana's apt repo not reachable); updates don't upgrade it: install a newer .deb from the release by hand."
+}
 install_agent() {
   local docker=n auth=n insecure=n
-  apt_repo grafanaapt grafana https://apt.grafana.com stable main https://apt.grafana.com/gpg.key
-  os_install alloy
+  if ! os_installed alloy; then
+    if [[ ${SRC_grafanaapt:-auto} != direct && ${SRC_grafanaapt:-auto} != mirror ]] && ! source_direct_ok grafanaapt && ! source_mirror_ok grafanaapt; then
+      install_alloy_release   # apt.grafana.com refuses some countries (403) and the mirror has no copy
+    else
+      apt_repo grafanaapt grafana https://apt.grafana.com stable main https://apt.grafana.com/gpg.key
+      os_install alloy
+    fi
+  fi
   install -d -m 755 "$TEXTFILE_DIR"
   render_textfile_script >"$LIB_DIR/textfile"; chmod 755 "$LIB_DIR/textfile"
   cat >/etc/systemd/system/server-setup-textfile.service <<EOF
@@ -2362,7 +2419,7 @@ EOF
   # only the host's root cgroup is seen. The docker socket it needs is root-equivalent anyway,
   # so with Docker the agent runs as root; without Docker it stays an unprivileged user.
   install -d /etc/systemd/system/alloy.service.d
-  if os_installed docker-ce; then
+  if docker_installed; then
     docker=y
     printf '# Managed by server-setup: container metrics need root (see install_agent)\n[Service]\nUser=root\nGroup=root\n' \
       >/etc/systemd/system/alloy.service.d/90-server-setup.conf
@@ -2395,14 +2452,14 @@ render_compose() { # render_compose <hub:y|n>
 name: monitoring
 services:
   victoriametrics:
-    image: $IMG_VM
+    image: $(image_ref "$IMG_VM")
     command: ["-storageDataPath=/storage", "-retentionPeriod=$MONITOR_RETENTION", "-httpListenAddr=:8428", "-selfScrapeInterval=30s"]
     volumes: ["vmdata:/storage"]
     ports: ["127.0.0.1:8428:8428"]
     restart: unless-stopped
     cgroup_parent: monitoring.slice
   vmalert:
-    image: $IMG_VMALERT
+    image: $(image_ref "$IMG_VMALERT")
     command: ["-rule=/etc/alerts/*.yml", "-datasource.url=http://victoriametrics:8428", "-notifier.url=http://alertmanager:9093",
               "-remoteWrite.url=http://victoriametrics:8428", "-remoteRead.url=http://victoriametrics:8428", "-evaluationInterval=1m"]
     volumes: ["./alerts:/etc/alerts:ro"]
@@ -2410,21 +2467,21 @@ services:
     restart: unless-stopped
     cgroup_parent: monitoring.slice
   alertmanager:
-    image: $IMG_ALERTMANAGER
+    image: $(image_ref "$IMG_ALERTMANAGER")
     command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
     volumes: ["./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro", "amdata:/alertmanager"]
     ports: ["127.0.0.1:9093:9093"]
     restart: unless-stopped
     cgroup_parent: monitoring.slice
   loki:
-    image: $IMG_LOKI
+    image: $(image_ref "$IMG_LOKI")
     command: ["-config.file=/etc/loki/loki.yaml"]
     volumes: ["./loki.yaml:/etc/loki/loki.yaml:ro", "lokidata:/loki"]
     ports: ["127.0.0.1:3100:3100"]
     restart: unless-stopped
     cgroup_parent: monitoring.slice
   grafana:
-    image: $IMG_GRAFANA
+    image: $(image_ref "$IMG_GRAFANA")
     env_file: [./grafana.env]
     volumes: ["grafanadata:/var/lib/grafana", "./grafana/provisioning:/etc/grafana/provisioning:ro", "./grafana/dashboards:/var/lib/grafana/dashboards:ro"]
     ports: ["$([[ ${GRAFANA_PUBLIC:-n} == y ]] && echo '' || echo '127.0.0.1:')3000:3000"]
@@ -2432,7 +2489,7 @@ services:
     restart: unless-stopped
     cgroup_parent: monitoring.slice
   uptime-kuma:
-    image: $IMG_KUMA
+    image: $(image_ref "$IMG_KUMA")
     volumes: ["kumadata:/app/data"]
     ports: ["127.0.0.1:3001:3001"]
     restart: unless-stopped
@@ -2440,7 +2497,7 @@ services:
 EOF
   if [[ $hub == y ]]; then cat <<EOF
   gateway:
-    image: $IMG_CADDY
+    image: $(image_ref "$IMG_CADDY")
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data"]
     ports: ["$HUB_PORT:$HUB_PORT"]
     depends_on: [victoriametrics, loki]
@@ -2703,7 +2760,8 @@ EOF
 apply_stack() {
   local hub=n pw hash gpw
   [[ $MONITOR == hub ]] && hub=y
-  os_installed docker-ce || install_tool docker
+  docker_installed || install_tool docker
+  need_source dockerhub
   install -d -m 700 "$MON_DIR"
   install -d -m 755 "$MON_DIR/alerts" "$MON_DIR/grafana" "$MON_DIR/grafana/dashboards"   # read by the containers' own users
   render_compose "$hub" >"$MON_DIR/compose.yaml"
@@ -2882,9 +2940,9 @@ docker_pull() {
   if docker image inspect "$img" >/dev/null 2>&1; then return 0; fi
   if run_soft "Pulling $img" docker pull "$img"; then return 0; fi
   [[ $(route_of dockerhub) == mirror ]] || die "Could not pull $img."
-  path=$img; [[ $path == */* ]] || path="library/$path"
-  run "Pulling $img as $MIRROR_DOCKER_REGISTRY/$path" docker pull "$MIRROR_DOCKER_REGISTRY/$path"
-  docker tag "$MIRROR_DOCKER_REGISTRY/$path" "$img"
+  path=$(docker_mirror_ref "$img")
+  run "Pulling $img as $path" docker pull "$path"
+  docker tag "$path" "$img"
 }
 
 # install_release_binary <name> <url> <binary-in-archive> [sha256-url]
@@ -3287,7 +3345,7 @@ EOF
   ballast_ensure
   # Docker's containers belong in apps.slice too (cgroup-parent) - also on a re-run, when Docker
   # was installed earlier. live-restore keeps running containers up; they move when re-created.
-  if os_installed docker-ce; then
+  if docker_installed; then
     render_daemon_json "$(docker_swarm_active && echo y || echo n)" >/etc/docker/daemon.json.new
     if ! cmp -s /etc/docker/daemon.json.new /etc/docker/daemon.json; then
       mv -f /etc/docker/daemon.json.new /etc/docker/daemon.json; docker_restart
@@ -3612,7 +3670,7 @@ cmd_firewall() {
         ufw route delete allow proto "${spec#*/}" from any to any port "${spec%/*}" >>"$LOG_FILE" 2>&1 || true
       done
       save_config
-      if os_installed docker-ce; then apply_ufw_docker; fi
+      if docker_installed; then apply_ufw_docker; fi
       ok "Open to everyone now: ${OPEN_PORTS:-(nothing but SSH)}" ;;
     ssh-from)
       valid_ip_list "$*" || exit 1

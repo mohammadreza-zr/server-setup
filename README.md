@@ -2,7 +2,7 @@
 
 Turn a fresh **Ubuntu or Debian** server into a **hardened server that runs for years**: production backends, Dokploy nodes and monitoring hubs. It works with normal internet access or inside an **internal network** where only a mirror is reachable, and it keeps managing the server afterwards.
 
-> **Status: 0.7.0.** All 5 roles are implemented, plus "under pressure" management. Tested on a real Ubuntu 24.04 server, including a full setup on a freshly installed one: base, app, monitor, and the CPU / memory / disk-full stress tests. See [Testing status](#testing-status) and the [changelog](CHANGELOG.md).
+> **Status: 0.7.1.** All 5 roles are implemented, plus "under pressure" management. Tested on a real Ubuntu 24.04 server, including a full setup on a freshly installed one: base, app, monitor, and the CPU / memory / disk-full stress tests. See [Testing status](#testing-status) and the [changelog](CHANGELOG.md).
 
 | | |
 |---|---|
@@ -16,7 +16,7 @@ Turn a fresh **Ubuntu or Debian** server into a **hardened server that runs for 
 Download a release on the server, check it, and run it as root from that file (it is interactive, so don't pipe it into bash):
 
 ```bash
-V=0.7.0
+V=0.7.1
 curl -fLO https://github.com/mohammadreza-zr/server-setup/releases/download/v$V/server-setup.sh
 curl -fLO https://github.com/mohammadreza-zr/server-setup/releases/download/v$V/SHA256SUMS
 sha256sum -c SHA256SUMS
@@ -58,7 +58,7 @@ Default Nexus repository names (change them with `mirror set`):
 | Ubuntu | `ubuntu`, `ubuntu-security` (arm64: `ubuntu-ports`) |
 | Debian | `debian`, `debian-security` |
 | Docker / Grafana / NodeSource apt | `docker-apt`, `grafana-apt`, `nodesource-apt` |
-| Docker images | the registry on the mirror host |
+| Docker images | the registry on the mirror host, or `host/<repo>` for a Nexus with path-based routing (e.g. `nexus.example.com/docker-hub`) |
 | npm / PyPI / Go modules | `npm-proxy`, `pypi-proxy`, `go-proxy` |
 | Go toolchain / GitHub downloads | `go-dl` (raw proxy of `https://dl.google.com/`), `github-proxy` (raw proxy of `https://github.com/`) |
 
@@ -71,7 +71,7 @@ A mirror login is stored root-only (`/etc/server-setup/secrets`, apt's `auth.con
 ## What the base role does
 
 - **Updates:** finishes any interrupted upgrade, upgrades everything, installs a small base set (all from the OS repos), and removes leftovers.
-- **Users:** one admin (sudo with a password, SSH key) and an optional **deploy** user (key only, no sudo, for CI/CD). sudo re-asks after 5 minutes and logs every use to `/var/log/sudo.log`.
+- **Users:** one admin (sudo with a password, SSH key) and an optional **deploy** user (key only, no sudo, for CI/CD). sudo re-asks after 5 minutes and logs every use to `/var/log/sudo.log` (with `sudo-rs`, the default on Ubuntu 26.04: to the journal).
 - **SSH:** key-only, no root login, only the `ssh-users` group, several ports possible. Only *local* forwarding is allowed (`ssh -L` to a database): no remote forwards, no agent forwarding, no X11. Changes **roll back automatically** after 10 minutes unless the admin logs in through the new config. Any sshd still listening with an *older* config (left over when Ubuntu 24.04 switches from socket activation to `ssh.service`) is stopped; if one survives, the change is rolled back, and `status` warns about it.
 - **Firewall (ufw):** everything inbound blocked except SSH (optionally only from given IPs) and the ports you open. fail2ban guards SSH and works offline.
 - **Hardening:** sysctl network/kernel hardening (redirects, source routing, ptrace, BPF, kernel pointers, protected links), no core dumps, AppArmor on, empty login banner. Optional: auditd (who changed accounts, sudo, SSH, firewall) and a Lynis audit report.
@@ -130,7 +130,7 @@ sudo server-setup tools install apt:jq url:https://github.com/org/tool/releases/
 
 | Tool | From |
 |---|---|
-| `docker` | Docker's apt repo: CE, compose, buildx. Container logs capped (20 MB × 5); `live-restore` (off in Swarm) |
+| `docker` | Docker's apt repo: CE, compose, buildx. Where that repo can't be reached, or the OS's `docker.io` is already installed, the OS's `docker.io` is used and kept. Container logs capped (20 MB × 5); `live-restore` (off in Swarm) |
 | `node` | NodeSource apt repo (`--version 22|24…`); npm registry direct or mirror |
 | `python` | OS python3 + venv + pip + pipx, plus `uv` for everyone (from PyPI, direct or mirror) |
 | `go` | the official tarball, **checksum-verified**, in `/usr/local/go`; GOPROXY direct or mirror |
@@ -150,7 +150,7 @@ sudo server-setup tools install apt:jq url:https://github.com/org/tool/releases/
 
 ## Monitoring: from one server to many
 
-Every monitored server runs **Grafana Alloy**, one agent that collects:
+Every monitored server runs **Grafana Alloy** (from Grafana's apt repo, or its checksum-verified GitHub release where that repo is unreachable), one agent that collects:
 - host metrics, including the state of every systemd service
 - container metrics and container logs
 - the system journal

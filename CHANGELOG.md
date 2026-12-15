@@ -2,6 +2,19 @@
 
 All notable changes to server-setup. Versions follow [semantic versioning](https://semver.org/); every version is a git tag (`v0.7.0`, …).
 
+## [0.7.1] - 2026-12-15
+
+Fixes found while setting up a real Dokploy node on Ubuntu 26.04 inside Iran (download.docker.com, apt.grafana.com and Docker Hub answer 403 there).
+
+### Fixed
+- **Ubuntu 26.04: the users step failed** because its default sudo (`sudo-rs`) rejects `Defaults logfile=`. That also skipped SSH hardening. With sudo-rs the setting is left out; sudo-rs logs every use to the journal.
+- **Docker from the OS's `docker.io` package is kept.** Before, the Docker step removed it to install `docker-ce`, which stopped every container and the Swarm, and left no Docker at all where download.docker.com refuses the country. Every check that looked for `docker-ce` (firewall rules for published ports, monitoring, `status`, `tools`) now also accepts `docker.io`.
+- **Docker images through a Nexus with path-based routing.** The Docker registry on the mirror may now be `host/<repo>` (e.g. `nexus.example.com/docker-hub`). Images are pulled as `host/<repo>/library/<image>`; `docker login` uses the host. `registry-mirrors` is only set for a plain host, since it can't carry a path. The monitoring stack's images follow the same route.
+
+### Added
+- When Docker's apt repo can't be reached directly or on the mirror, a fresh install uses the OS's `docker.io` (+ `docker-compose-v2`, `docker-buildx` where available) instead of failing.
+- When Grafana's apt repo can't be reached, Alloy is installed from its GitHub release `.deb`, checksum-verified against the release's `SHA256SUMS` (version: `ALLOY_VERSION`, default 1.23.0).
+
 ## [0.7.0] - 2026-11-25
 
 First public release.
