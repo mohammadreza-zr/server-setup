@@ -2,7 +2,7 @@
 
 Turn a fresh **Ubuntu or Debian** server into a **hardened server that runs for years**: production backends, Dokploy nodes and monitoring hubs. It works with normal internet access or inside an **internal network** where only a mirror is reachable, and it keeps managing the server afterwards.
 
-> **Status: 0.8.0.** All 5 roles are implemented, plus "under pressure" management. Tested on a real Ubuntu 24.04 server, including a full setup on a freshly installed one: base, app, monitor, and the CPU / memory / disk-full stress tests. See [Testing status](#testing-status) and the [changelog](CHANGELOG.md).
+> **Status: 0.8.1.** All 5 roles are implemented, plus "under pressure" management. Tested on a real Ubuntu 24.04 server, including a full setup on a freshly installed one: base, app, monitor, and the CPU / memory / disk-full stress tests. See [Testing status](#testing-status) and the [changelog](CHANGELOG.md).
 
 | | |
 |---|---|
@@ -16,7 +16,7 @@ Turn a fresh **Ubuntu or Debian** server into a **hardened server that runs for 
 Download a release on the server, check it, and run it as root from that file (it is interactive, so don't pipe it into bash):
 
 ```bash
-V=0.8.0
+V=0.8.1
 curl -fLO https://github.com/mohammadreza-zr/server-setup/releases/download/v$V/server-setup.sh
 curl -fLO https://github.com/mohammadreza-zr/server-setup/releases/download/v$V/SHA256SUMS
 sha256sum -c SHA256SUMS

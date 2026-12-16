@@ -2,6 +2,11 @@
 
 All notable changes to server-setup. Versions follow [semantic versioning](https://semver.org/); every version is a git tag (`v0.7.0`, …).
 
+## [0.8.1] - 2026-12-16
+
+### Fixed
+- **Boot ordering cycle on Ubuntu 26.04:** `server-setup-zswap.service` waited for `local-fs.target`, while `/tmp` (a tmpfs there) waits for `swap.target`, which waits for zswap. systemd broke the cycle at boot by dropping a job, possibly the `/tmp` mount. The unit now waits only for the filesystem holding its script and for kernel modules. Running the base setup again with 0.8.1 rewrites the unit.
+
 ## [0.8.0] - 2026-12-15
 
 ### Added

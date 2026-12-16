@@ -21,7 +21,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="0.8.0"
+readonly SCRIPT_VERSION="0.8.1"
 readonly INSTALL_PATH="/usr/local/sbin/server-setup"
 readonly LIB_DIR="/usr/local/lib/server-setup"
 readonly STATE_DIR="/etc/server-setup"
@@ -1204,7 +1204,9 @@ apply_zswap() {
 [Unit]
 Description=Compressed RAM cache in front of swap (zswap)
 DefaultDependencies=no
-After=local-fs.target
+# not local-fs.target: on Ubuntu 26.04 /tmp (tmpfs) mounts after swap.target, which made a cycle
+RequiresMountsFor=$LIB_DIR
+After=systemd-modules-load.service
 Before=swap.target
 
 [Service]
