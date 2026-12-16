@@ -2,6 +2,17 @@
 
 All notable changes to server-setup. Versions follow [semantic versioning](https://semver.org/); every version is a git tag (`v0.7.0`, …).
 
+## [0.8.0] - 2026-12-15
+
+### Added
+- **Uptime probes:** `server-setup monitor probes add <url>...` (also `list`, `remove`). The agent checks each URL every minute with Alloy's built-in blackbox exporter, from this server, and sends `probe_success` and the certificate date with `job="probe"` and `target="<url>"`.
+- Two alert rules for them: **EndpointDown** (no 2xx answer for 3 min) and **CertificateExpiresSoon** (under 14 days). An existing stack gets them when probes are added.
+- **Bale (or any Telegram-compatible bot API) for alerts:** `ALERT_TELEGRAM_API`, asked by `server-setup monitor alerts`. For Bale it's `https://tapi.bale.ai`, which works where Telegram is blocked.
+
+### Fixed
+- **Container metrics were partly lost:** every Docker label became a metric label, and containers with many labels (Dokploy, Traefik, compose) went over VictoriaMetrics' 40-label limit, so their series were dropped. The agent now keeps only `compose_service`, `compose_project` and `swarm_service_name`.
+- `monitor join` on a server where the base setup was never run stopped at the agent step (`/usr/local/lib/server-setup/textfile: No such file or directory`).
+
 ## [0.7.1] - 2026-12-15
 
 Fixes found while setting up a real Dokploy node on Ubuntu 26.04 inside Iran (download.docker.com, apt.grafana.com and Docker Hub answer 403 there).

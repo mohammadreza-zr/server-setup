@@ -21,7 +21,7 @@
 set -Eeuo pipefail
 umask 022
 
-readonly SCRIPT_VERSION="0.7.1"
+readonly SCRIPT_VERSION="0.8.0"
 readonly INSTALL_PATH="/usr/local/sbin/server-setup"
 readonly LIB_DIR="/usr/local/lib/server-setup"
 readonly STATE_DIR="/etc/server-setup"
@@ -67,8 +67,8 @@ REPO_NPM="" REPO_PYPI="" REPO_GO="" REPO_GODL="" REPO_GITHUB=""
 TOOLS="" NODE_MAJOR="" BACKUP_REPO="" BACKUP_PATHS="" BACKUP_TIME="" BACKUP_KEEP=""
 # Monitoring (monitor role)
 MONITOR="" MONITOR_RETENTION="" LOG_RETENTION="" MONITOR_USER="" MONITOR_METRICS_URL="" MONITOR_LOGS_URL=""
-MONITOR_HUB_ADDR="" MONITOR_ALLOW="" MONITOR_INSECURE_TLS="" GRAFANA_PUBLIC=""
-ALERT_TELEGRAM_CHAT="" ALERT_EMAIL_TO="" ALERT_EMAIL_FROM="" ALERT_SMTP="" ALERT_SMTP_USER="" ALERT_WEBHOOK=""
+MONITOR_HUB_ADDR="" MONITOR_ALLOW="" MONITOR_INSECURE_TLS="" GRAFANA_PUBLIC="" MONITOR_PROBES=""
+ALERT_TELEGRAM_API="" ALERT_TELEGRAM_CHAT="" ALERT_EMAIL_TO="" ALERT_EMAIL_FROM="" ALERT_SMTP="" ALERT_SMTP_USER="" ALERT_WEBHOOK=""
 IMG_VM="" IMG_VMALERT="" IMG_LOKI="" IMG_GRAFANA="" IMG_ALERTMANAGER="" IMG_KUMA="" IMG_CADDY=""
 # Dokploy node (dokploy-node role)
 DOKPLOY_NODE="" DOKPLOY_USER="" DOKPLOY_KEY="" DOKPLOY_PANEL_IP="" DOKPLOY_ADVERTISE_ADDR="" DOKPLOY_SWARM_PEERS=""
@@ -90,7 +90,7 @@ CONF_KEYS="ADMIN_USER DEPLOY_USER SSH_PORTS SSH_ALLOW TRUSTED_IPS OPEN_PORTS AUT
   REPO_NPM REPO_PYPI REPO_GO REPO_GODL REPO_GITHUB TOOLS NODE_MAJOR BACKUP_REPO BACKUP_PATHS BACKUP_TIME BACKUP_KEEP
   MONITOR MONITOR_RETENTION LOG_RETENTION MONITOR_USER MONITOR_METRICS_URL MONITOR_LOGS_URL MONITOR_HUB_ADDR
   MONITOR_ALLOW MONITOR_INSECURE_TLS GRAFANA_PUBLIC ALERT_TELEGRAM_CHAT ALERT_EMAIL_TO ALERT_EMAIL_FROM ALERT_SMTP
-  ALERT_SMTP_USER ALERT_WEBHOOK IMG_VM IMG_VMALERT IMG_LOKI IMG_GRAFANA IMG_ALERTMANAGER IMG_KUMA IMG_CADDY
+  ALERT_SMTP_USER ALERT_WEBHOOK ALERT_TELEGRAM_API MONITOR_PROBES IMG_VM IMG_VMALERT IMG_LOKI IMG_GRAFANA IMG_ALERTMANAGER IMG_KUMA IMG_CADDY
   DOKPLOY_NODE DOKPLOY_USER DOKPLOY_KEY DOKPLOY_PANEL_IP DOKPLOY_ADVERTISE_ADDR DOKPLOY_SWARM_PEERS
   TRAEFIK_VERSION NIXPACKS_VERSION RAILPACK_VERSION PACK_VERSION FLEET_MANAGER ALLOY_VERSION"
 for _s in $SOURCES; do CONF_KEYS+=" SRC_$_s ROUTE_$_s"; done; unset _s
@@ -2231,6 +2231,39 @@ mon_logs_url() {
 }
 
 # ---- the agent -------------------------------------------------------------
+render_alloy_probes() { # uptime + certificate checks of MONITOR_PROBES, from this server
+  local u
+  printf '\n// ---- uptime probes: HTTP(S) answers 2xx, and the certificate date (server-setup monitor probes)\n'
+  printf 'prometheus.exporter.blackbox "probes" {\n'
+  printf '  config = "{ modules: { http_2xx: { prober: http, timeout: 15s, http: { preferred_ip_protocol: ip4, ip_protocol_fallback: false } } } }"\n'
+  for u in $MONITOR_PROBES; do
+    printf '  target {\n    name    = "%s"\n    address = "%s"\n    module  = "http_2xx"\n  }\n' "$(sed -E 's#^https?://##; s#[^A-Za-z0-9._-]+#_#g' <<<"$u")" "$u"
+  done
+  cat <<'EOF'
+}
+
+discovery.relabel "probes" {
+  targets = prometheus.exporter.blackbox.probes.targets
+  rule {
+    source_labels = ["__param_target"]
+    target_label  = "target"
+  }
+  rule {
+    target_label = "job"
+    replacement  = "probe"
+  }
+}
+
+prometheus.scrape "probes" {
+  targets         = discovery.relabel.probes.output
+  forward_to      = [prometheus.relabel.instance.receiver]
+  job_name        = "probe"
+  scrape_interval = "60s"
+  scrape_timeout  = "20s"
+}
+EOF
+}
+
 render_alloy() { # render_alloy <docker:y|n> <auth:y|n> <insecure-tls:y|n>
   local host docker=$1 auth=$2 insecure=$3 ba="" tls=""
   host=$(hostname -s)
@@ -2269,9 +2302,24 @@ prometheus.exporter.cadvisor "containers" {
 
 prometheus.scrape "containers" {
   targets         = prometheus.exporter.cadvisor.containers.targets
-  forward_to      = [prometheus.relabel.instance.receiver]
+  forward_to      = [prometheus.relabel.containers.receiver]
   job_name        = "containers"
   scrape_interval = "30s"
+}
+
+// Docker labels become one label each (Dokploy/Traefik containers have dozens): over the
+// store's 40-label limit a series is dropped. Keep the compose/swarm service names only.
+prometheus.relabel "containers" {
+  forward_to = [prometheus.relabel.instance.receiver]
+  rule {
+    action      = "labelmap"
+    regex       = "container_label_com_docker_(compose_service|compose_project|swarm_service_name)"
+    replacement = "\$1"
+  }
+  rule {
+    action = "labeldrop"
+    regex  = "container_label_.*"
+  }
 }
 
 discovery.docker "containers" {
@@ -2295,6 +2343,7 @@ loki.source.docker "containers" {
 }
 EOF
   fi
+  if [[ -n ${MONITOR_PROBES-} ]]; then render_alloy_probes; fi
   cat <<EOF
 
 // ---- every series carries this server's name
@@ -2390,7 +2439,7 @@ install_agent() {
       os_install alloy
     fi
   fi
-  install -d -m 755 "$TEXTFILE_DIR"
+  install -d -m 755 "$TEXTFILE_DIR" "$LIB_DIR"   # a server joined without the base setup has neither
   render_textfile_script >"$LIB_DIR/textfile"; chmod 755 "$LIB_DIR/textfile"
   cat >/etc/systemd/system/server-setup-textfile.service <<EOF
 # Managed by server-setup
@@ -2622,6 +2671,16 @@ groups:
         expr: changes(container_start_time_seconds{name!=""}[30m]) > 3
         labels: { severity: warning }
         annotations: { summary: "{{ $labels.instance }}: container {{ $labels.name }} restarted more than 3 times in 30 min" }
+      - alert: EndpointDown
+        expr: probe_success{job="probe"} == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.target }} is not answering (checked from {{ $labels.instance }})" }
+      - alert: CertificateExpiresSoon
+        expr: probe_ssl_earliest_cert_expiry{job="probe"} - time() < 14 * 86400
+        for: 1h
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.target }}: the TLS certificate expires in {{ $value | humanizeDuration }}" }
 EOF
 }
 
@@ -2633,6 +2692,8 @@ render_alertmanager() {
   if [[ -n ${ALERT_TELEGRAM_CHAT-} ]]; then
     pw=$(secret_get telegram-token || true)
     printf '    telegram_configs:\n      - bot_token: "%s"\n        chat_id: %s\n        send_resolved: true\n' "$pw" "$ALERT_TELEGRAM_CHAT"
+    # a Telegram-compatible bot API, e.g. Bale (https://tapi.bale.ai) where Telegram is blocked
+    if [[ -n ${ALERT_TELEGRAM_API-} ]]; then printf '        api_url: "%s"\n' "$ALERT_TELEGRAM_API"; fi
   fi
   if [[ -n ${ALERT_EMAIL_TO-} ]]; then
     pw=$(secret_get smtp-password || true)
@@ -2842,12 +2903,13 @@ cmd_monitor() {
       MONITOR_INSECURE_TLS=y   # the hub's certificate comes from its own (Caddy) CA
       save_config; install_agent; ok "This server now reports to $url." ;;
     move-to) monitor_move_to "$@" ;;
+    probes) monitor_probes "$@" ;;
     token)
       [[ $MONITOR == hub ]] || die "This server is not a monitoring hub."
       info "On each server: sudo server-setup monitor join https://$MONITOR_HUB_ADDR:$HUB_PORT"
       info "Login: $MONITOR_USER   password: $(secret_get monitor-password)" ;;
     alerts) need_tty; alerts_prompt; save_config; mon_stack_here && { ( umask 077; render_alertmanager >"$MON_DIR/alertmanager.yml" ); chmod 644 "$MON_DIR/alertmanager.yml"; docker compose -f "$MON_DIR/compose.yaml" restart alertmanager >>"$LOG_FILE" 2>&1; }; ok "Alert receivers saved." ;;
-    *) die "usage: server-setup monitor status|setup|apply|join <hub-url>|move-to <hub-url>|token|alerts" ;;
+    *) die "usage: server-setup monitor status|setup|apply|join <hub-url>|move-to <hub-url>|token|alerts|probes [add|remove <url>...]" ;;
   esac
 }
 
@@ -2876,8 +2938,9 @@ valid_monitor_mode() { [[ $1 =~ ^(none|local|hub|external)$ ]] || { warn "Use no
 valid_retention() { [[ $1 =~ ^[0-9]{1,4}[dwy]$ ]] || { warn "Use e.g. 30d, 12w or 1y."; return 1; }; }
 
 alerts_prompt() {
-  info "Alerts go to any of: Telegram (needs internet), e-mail (SMTP), a webhook. Empty = skip."
+  info "Alerts go to any of: Telegram (or Bale, its compatible API), e-mail (SMTP), a webhook. Empty = skip."
   prompt ALERT_TELEGRAM_CHAT "Telegram chat id (a number, e.g. -1001234567890)" "${ALERT_TELEGRAM_CHAT-}" valid_chat_id
+  if [[ -n $ALERT_TELEGRAM_CHAT ]]; then prompt ALERT_TELEGRAM_API "Telegram-compatible bot API (empty = api.telegram.org; Bale: https://tapi.bale.ai)" "${ALERT_TELEGRAM_API-}" valid_url_or_empty; fi
   if [[ -n $ALERT_TELEGRAM_CHAT ]]; then local t; printf '%s?%s Telegram bot token (empty = keep): ' "$C_C" "$C_0" >/dev/tty; IFS= read -rs t </dev/tty; printf '\n' >/dev/tty; [[ -z $t ]] || secret_set telegram-token "$t"; fi
   prompt ALERT_EMAIL_TO "Alert e-mail to" "${ALERT_EMAIL_TO-}" accept_any
   if [[ -n $ALERT_EMAIL_TO ]]; then
@@ -2887,6 +2950,31 @@ alerts_prompt() {
     if [[ -n $ALERT_SMTP_USER ]]; then local sp; printf '%s?%s SMTP password (empty = keep): ' "$C_C" "$C_0" >/dev/tty; IFS= read -rs sp </dev/tty; printf '\n' >/dev/tty; [[ -z $sp ]] || secret_set smtp-password "$sp"; fi
   fi
   prompt ALERT_WEBHOOK "Webhook URL (Slack/Mattermost/n8n...)" "${ALERT_WEBHOOK-}" valid_url_or_empty
+}
+
+monitor_probes() { # monitor probes [list] | add <url>... | remove <url>...
+  local action=${1:-list} u keep=() x; if (( $# > 0 )); then shift; fi
+  case $action in
+    list) ;;
+    add)
+      (( $# > 0 )) || die "usage: server-setup monitor probes add https://example.com/health ..."
+      for u in "$@"; do valid_url "$u" || die "Not added: $u"; [[ " $MONITOR_PROBES " == *" $u "* ]] || MONITOR_PROBES="${MONITOR_PROBES:+$MONITOR_PROBES }$u"; done ;;
+    remove)
+      (( $# > 0 )) || die "usage: server-setup monitor probes remove <url> ..."
+      for x in $MONITOR_PROBES; do [[ " $* " == *" $x "* ]] || keep+=("$x"); done
+      MONITOR_PROBES="${keep[*]-}" ;;
+    *) die "usage: server-setup monitor probes [list] | add <url>... | remove <url>..." ;;
+  esac
+  if [[ $action != list ]]; then
+    [[ $MONITOR != none ]] || die "Monitoring is off on this server (server-setup monitor setup)."
+    save_config; install_agent
+    # the stack here gets the probe alert rules (older stacks were rendered without them)
+    if mon_stack_here; then render_alert_rules >"$MON_DIR/alerts/server-setup.yml"; chmod 644 "$MON_DIR/alerts/server-setup.yml"; docker compose -f "$MON_DIR/compose.yaml" restart vmalert >>"$LOG_FILE" 2>&1 || warn "vmalert did not restart."; fi
+  fi
+  if [[ -z ${MONITOR_PROBES-} ]]; then info "No probes. Add: server-setup monitor probes add https://example.com/health"; else
+    info "Probed every minute from this server (alert EndpointDown after 3 min, CertificateExpiresSoon under 14 days):"
+    for u in $MONITOR_PROBES; do printf '    %s\n' "$u"; done
+  fi
 }
 
 monitor_move_to() { # a single server grows: its agent pushes to a hub, its history goes along
@@ -3831,6 +3919,8 @@ server-setup $SCRIPT_VERSION - hardened Ubuntu/Debian servers, online or interna
                                ahead of time (through the mirror when needed). sync: match a newer
                                panel's Traefik/nixpacks/railpack/pack versions.
   monitor status|setup|apply|join <hub>|move-to <hub>|token|alerts
+        | probes [list] | add <url>... | remove <url>...
+                               Probes: uptime and certificate checks of sites, from this server.
   fleet init | add <name> <host> [--port P] | remove <name> | list | status [names]
         | show <name> | update [--all] [names]
                                Manage many servers from this one (usually the monitoring hub).

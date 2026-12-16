@@ -2,7 +2,7 @@
 
 Turn a fresh **Ubuntu or Debian** server into a **hardened server that runs for years**: production backends, Dokploy nodes and monitoring hubs. It works with normal internet access or inside an **internal network** where only a mirror is reachable, and it keeps managing the server afterwards.
 
-> **Status: 0.7.1.** All 5 roles are implemented, plus "under pressure" management. Tested on a real Ubuntu 24.04 server, including a full setup on a freshly installed one: base, app, monitor, and the CPU / memory / disk-full stress tests. See [Testing status](#testing-status) and the [changelog](CHANGELOG.md).
+> **Status: 0.8.0.** All 5 roles are implemented, plus "under pressure" management. Tested on a real Ubuntu 24.04 server, including a full setup on a freshly installed one: base, app, monitor, and the CPU / memory / disk-full stress tests. See [Testing status](#testing-status) and the [changelog](CHANGELOG.md).
 
 | | |
 |---|---|
@@ -16,7 +16,7 @@ Turn a fresh **Ubuntu or Debian** server into a **hardened server that runs for 
 Download a release on the server, check it, and run it as root from that file (it is interactive, so don't pipe it into bash):
 
 ```bash
-V=0.7.1
+V=0.8.0
 curl -fLO https://github.com/mohammadreza-zr/server-setup/releases/download/v$V/server-setup.sh
 curl -fLO https://github.com/mohammadreza-zr/server-setup/releases/download/v$V/SHA256SUMS
 sha256sum -c SHA256SUMS
@@ -156,7 +156,7 @@ Every monitored server runs **Grafana Alloy** (from Grafana's apt repo, or its c
 - the system journal
 - server-setup's own facts: reboot needed, security updates waiting
 
-It **pushes** everything, so it works through NAT and firewalls. The **stack** is VictoriaMetrics, Loki, Grafana with a ready dashboard, vmalert + Alertmanager with 12 alert rules, and Uptime Kuma. It runs with docker compose in `/opt/server-setup/monitoring`, with images pulled directly or through the mirror.
+It **pushes** everything, so it works through NAT and firewalls. The **stack** is VictoriaMetrics, Loki, Grafana with a ready dashboard, vmalert + Alertmanager with 14 alert rules, and Uptime Kuma. It runs with docker compose in `/opt/server-setup/monitoring`, with images pulled directly or through the mirror.
 
 | Mode | Use it when |
 |---|---|
@@ -170,6 +170,7 @@ sudo server-setup monitor setup                           # choose the mode, ret
 sudo server-setup monitor token                           # on the hub: the agents' login
 sudo server-setup monitor join https://hub.example:8430   # on every other server
 sudo server-setup monitor move-to https://hub:8430        # a 'local' server grows: agent re-pointed, metric history copied
+sudo server-setup monitor probes add https://example.com/health   # uptime + certificate checks, from this server
 ```
 
 **Alerts:**
@@ -181,8 +182,9 @@ sudo server-setup monitor move-to https://hub:8430        # a 'local' server gro
 - clock not synced
 - reboot needed for a day, security updates waiting 2 days
 - a container restarting
+- a probed site not answering, or its certificate expiring within 14 days (`monitor probes`)
 
-They go to Telegram (needs internet), e-mail (SMTP) and/or a webhook. Grafana and Uptime Kuma listen on localhost only, reached through SSH: `ssh -L 3000:127.0.0.1:3000 <server>`. Nothing reports usage to Grafana Labs, and Grafana doesn't preinstall plugins from the internet.
+They go to Telegram (needs internet) or Bale (its Telegram-compatible API, `https://tapi.bale.ai`), e-mail (SMTP) and/or a webhook. Grafana and Uptime Kuma listen on localhost only, reached through SSH: `ssh -L 3000:127.0.0.1:3000 <server>`. Nothing reports usage to Grafana Labs, and Grafana doesn't preinstall plugins from the internet.
 
 ## Dokploy node: a server managed by a remote Dokploy panel
 
